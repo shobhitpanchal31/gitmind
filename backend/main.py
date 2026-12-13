@@ -1,9 +1,16 @@
 import os
+import re
 import threading
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from groq import (
+    APIConnectionError,
+    APIStatusError,
+    AuthenticationError,
+    RateLimitError,
+)
 from pydantic import BaseModel
 from typing import List, Dict, Optional
 
@@ -42,6 +49,7 @@ class RepoRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     question: str
+    file: Optional[str] = None  # limit the answer to this file
 
 
 # ── Background loader ─────────────────────────────────────────────────────────
@@ -76,6 +84,20 @@ def _load_worker(url: str):
     except Exception as e:
         state.status = "error"
         state.error = f"Unexpected error: {str(e)}"
+
+
+def _indexed_files() -> Dict[str, str]:
+    if not state.repo_data:
+        return {}
+    return {f["path"]: f["content"] for f in state.repo_data["files"]}
+
+
+def _mentioned_file(question: str) -> Optional[str]:
+    """The longest indexed path written out in the question, if any."""
+    for path in sorted(_indexed_files(), key=len, reverse=True):
+        if re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w/-])", question):
+            return path
+    return None
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -114,7 +136,16 @@ def repo_status():
             state.repo_data["total_files_indexed"] if state.repo_data else 0
         ),
         "file_tree": state.repo_data["file_tree"] if state.repo_data else [],
+        "indexed_paths": list(_indexed_files()),
     }
+
+
+@app.get("/repo/file")
+def repo_file(path: str):
+    content = _indexed_files().get(path)
+    if content is None:
+        raise HTTPException(status_code=404, detail="This file was not indexed.")
+    return {"path": path, "content": content}
 
 
 @app.post("/chat")
@@ -124,15 +155,33 @@ def chat(req: ChatRequest):
     if not req.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
-    chunks = state.rag.query(req.question)
-    answer = ask(
-        question=req.question,
-        chunks=chunks,
-        repo_info=state.rag.repo_info,
-        history=state.chat_history,
-    )
+    if req.file and req.file not in _indexed_files():
+        raise HTTPException(status_code=400, detail="This file was not indexed.")
+    path = req.file or _mentioned_file(req.question)
+    chunks = state.rag.query(req.question, path=path)
+    question = f"About the file {req.file}: {req.question}" if req.file else req.question
+    try:
+        answer = ask(
+            question=question,
+            chunks=chunks,
+            repo_info=state.rag.repo_info,
+            history=state.chat_history,
+        )
+    except AuthenticationError:
+        raise HTTPException(
+            status_code=502, detail="Groq rejected GROQ_API_KEY. Check it in .env"
+        )
+    except RateLimitError:
+        raise HTTPException(
+            status_code=429,
+            detail="Groq's rate limit was reached. Wait a minute and ask again.",
+        )
+    except APIStatusError as e:
+        raise HTTPException(status_code=502, detail=f"Groq error: {e.message}")
+    except APIConnectionError:
+        raise HTTPException(status_code=502, detail="Could not reach the Groq API.")
 
-    state.chat_history.append({"role": "user", "content": req.question})
+    state.chat_history.append({"role": "user", "content": question})
     state.chat_history.append({"role": "assistant", "content": answer})
 
     # Keep last 20 messages

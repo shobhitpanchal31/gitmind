@@ -2,15 +2,19 @@ import requests
 import base64
 import os
 from typing import List, Dict, Optional
+from urllib.parse import quote
 from dotenv import load_dotenv
 
 load_dotenv()
 
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
-HEADERS = {
-    "Authorization": f"token {GITHUB_TOKEN}",
-    "Accept": "application/vnd.github.v3+json",
-}
+GITHUB_TOKEN = (os.getenv("GITHUB_TOKEN") or "").strip()
+if GITHUB_TOKEN.startswith("your_"):  # untouched .env.example placeholder
+    GITHUB_TOKEN = ""
+
+HEADERS = {"Accept": "application/vnd.github.v3+json"}
+# GitHub answers 401 to a bogus token, so only send the header when one is set.
+if GITHUB_TOKEN:
+    HEADERS["Authorization"] = f"token {GITHUB_TOKEN}"
 
 CODE_EXTENSIONS = {
     ".py",
@@ -33,6 +37,7 @@ CODE_EXTENSIONS = {
     ".yaml",
     ".yml",
     ".json",
+    ".toml",
     ".md",
     ".html",
     ".css",
@@ -64,11 +69,11 @@ MAX_FILES = 100  # Max files to index
 
 
 def parse_repo_url(url: str) -> tuple:
-    url = url.strip().rstrip("/")
+    url = url.strip().split("?")[0].split("#")[0].rstrip("/")
     if "github.com/" in url:
         parts = url.split("github.com/")[-1].split("/")
         if len(parts) >= 2:
-            return parts[0], parts[1]
+            return parts[0], parts[1].removesuffix(".git")
     raise ValueError(f"Invalid GitHub URL. Expected: https://github.com/owner/repo")
 
 
@@ -78,6 +83,12 @@ def get_repo_info(owner: str, repo: str) -> dict:
     )
     if res.status_code == 404:
         raise ValueError(f"Repository {owner}/{repo} not found or is private")
+    if res.status_code == 401:
+        raise ValueError("GitHub rejected GITHUB_TOKEN. Fix or remove it in .env")
+    if res.status_code in (403, 429):
+        raise ValueError(
+            "GitHub rate limit reached. Wait up to an hour, or set GITHUB_TOKEN in .env"
+        )
     res.raise_for_status()
     d = res.json()
     return {
@@ -118,10 +129,22 @@ def should_include(path: str, size: int) -> bool:
     return ext in CODE_EXTENSIONS
 
 
-def fetch_file_content(owner: str, repo: str, path: str) -> Optional[str]:
+def fetch_file_content(
+    owner: str, repo: str, path: str, branch: str
+) -> Optional[str]:
     try:
+        if not GITHUB_TOKEN:
+            # One API call per file would exhaust the 60/hour anonymous limit;
+            # raw.githubusercontent.com does not count against it.
+            res = requests.get(
+                f"https://raw.githubusercontent.com/{owner}/{repo}/{quote(branch)}/{quote(path)}",
+                timeout=10,
+            )
+            if res.status_code == 200:
+                return res.content.decode("utf-8", errors="ignore")
+            return None
         res = requests.get(
-            f"https://api.github.com/repos/{owner}/{repo}/contents/{path}",
+            f"https://api.github.com/repos/{owner}/{repo}/contents/{quote(path)}",
             headers=HEADERS,
             timeout=10,
         )
@@ -146,7 +169,9 @@ def fetch_repo(url: str) -> dict:
     indexable = indexable[:MAX_FILES]
 
     for item in indexable:
-        content = fetch_file_content(owner, repo, item["path"])
+        content = fetch_file_content(
+            owner, repo, item["path"], info["default_branch"]
+        )
         if content and content.strip():
             files.append(
                 {

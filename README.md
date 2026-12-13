@@ -16,10 +16,12 @@
 
 - **📦 Chat with any GitHub repo** — Enter a URL, GitMind fetches, indexes, and is ready to answer
 - **🧠 RAG-powered answers** — Retrieval-Augmented Generation over the actual codebase for grounded, citeable responses
-- **⚡ Groq + Llama 3** — Ultra-fast inference via Groq's LPU infrastructure using Llama 3.3 70B
+- **⚡ Groq** — Ultra-fast inference via Groq's LPU infrastructure using GPT-OSS 120B
 - **📐 Semantic code search** — ChromaDB with Sentence-BERT embeddings finds relevant code chunks
-- **🔗 Source citations** — Every answer includes links to the specific file and line used
-- **📁 Interactive file tree** — Browse indexed files and click to ask about a specific file
+- **✂️ Short answers** — A direct answer and a few bullets by default; ask for detail when you want more
+- **🔗 Source citations** — Click a citation to see the exact lines highlighted in the built-in file viewer, or open them on GitHub
+- **📁 Interactive file tree** — Browse files, read them, and ask about just one file
+- **🌗 Light and dark themes** — Follows your system, with a manual switch
 - **💬 Chat history** — Context-aware conversation that remembers recent turns
 - **🌐 Lightweight browser UI** — FastAPI-served vanilla HTML/CSS/JS frontend, no build step
 
@@ -45,7 +47,7 @@ gitmind/
 │   └── github_fetcher.py   # GitHub API client — file fetching & parsing
 ├── frontend/
 │   ├── index.html           # Single-page UI
-│   ├── style.css            # Dark-theme styles
+│   ├── style.css            # Light and dark styles
 │   └── app.js               # UI logic, API calls, Markdown rendering
 ├── tests/
 │   └── test_smoke.py        # Smoke tests
@@ -54,7 +56,8 @@ gitmind/
 ├── LICENSE                  # MIT License
 ├── pyproject.toml           # Project metadata & dependencies
 ├── requirements.txt         # Pinned dependencies
-├── run.sh                   # Development launcher
+├── run.sh                   # Launcher for Linux/macOS
+├── run.cmd / run.ps1        # One-command launcher for Windows
 └── README.md
 ```
 
@@ -93,10 +96,19 @@ Edit `.env` with your API keys:
 
 ```env
 GROQ_API_KEY=gsk_your_groq_api_key
-GITHUB_TOKEN=ghp_your_github_token    # optional but recommended
+GITHUB_TOKEN=ghp_your_github_token    # optional, only needed if you hit rate limits
+GROQ_MODEL=openai/gpt-oss-120b         # optional, this is the default
 ```
 
 ### Run
+
+On Windows, one command installs everything on first use, asks for your Groq key, starts the server and opens the browser:
+
+```bat
+run.cmd
+```
+
+On Linux/macOS:
 
 ```bash
 ./run.sh
@@ -129,7 +141,8 @@ pytest tests/ -v
 | `GET`  | `/`            | Health check — returns app status              |
 | `POST` | `/repo/load`   | Start indexing a repository (`{"url": "..."}`) |
 | `GET`  | `/repo/status` | Poll indexing progress                         |
-| `POST` | `/chat`        | Ask a question about the loaded repo           |
+| `GET`  | `/repo/file`   | Read one indexed file (`?path=...`)            |
+| `POST` | `/chat`        | Ask a question; optional `file` limits it to one file |
 | `POST` | `/chat/clear`  | Clear chat history                             |
 | `POST` | `/repo/reset`  | Reset session — unload the current repo        |
 
@@ -142,7 +155,7 @@ pytest tests/ -v
 | **Backend**         | FastAPI (Python)                   |
 | **Vector Database** | ChromaDB (ephemeral, in-memory)    |
 | **Embeddings**      | Sentence-BERT (`all-MiniLM-L6-v2`) |
-| **LLM**             | Groq — Llama 3.3 70B (versatile)   |
+| **LLM**             | Groq — GPT-OSS 120B (configurable) |
 | **Frontend**        | Vanilla HTML / CSS / JS            |
 | **Markdown**        | marked.js + highlight.js           |
 

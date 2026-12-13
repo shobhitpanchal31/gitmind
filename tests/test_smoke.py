@@ -36,3 +36,26 @@ def test_missing_groq_key_returns_helpful_message(monkeypatch):
     )
 
     assert "GROQ_API_KEY" in answer
+
+
+def test_prompt_stays_within_groq_free_tier():
+    from backend.chat import MAX_ANSWER_TOKENS, MAX_CONTEXT_CHARS, _build_messages
+
+    chunks = [{"path": "a.py", "start_line": 1, "text": "x" * 50_000}] * 6
+    history = [{"role": "user", "content": "y" * 20_000}] * 20
+    messages = _build_messages("z" * 100, chunks, {}, history, MAX_CONTEXT_CHARS)
+    chars = sum(len(m["content"]) for m in messages)
+
+    # About 3 characters per token for code; the limit is 8,000 tokens a minute
+    assert chars / 3 + MAX_ANSWER_TOKENS < 8000
+
+
+def test_file_named_in_question_is_detected(monkeypatch):
+    from backend import main
+
+    files = [{"path": p, "content": ""} for p in ("utils.py", "src/utils.py")]
+    monkeypatch.setattr(main.state, "repo_data", {"files": files})
+
+    assert main._mentioned_file("Explain the file src/utils.py.") == "src/utils.py"
+    assert main._mentioned_file("Explain utils.py") == "utils.py"
+    assert main._mentioned_file("Explain myutils.py") is None

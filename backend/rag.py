@@ -60,15 +60,39 @@ class RAGEngine:
         self.chunk_count = len(all_chunks)
         return self.chunk_count
 
-    def query(self, question: str, n: int = 6) -> List[dict]:
+    def query(
+        self, question: str, n: int = 6, path: Optional[str] = None
+    ) -> List[dict]:
+        """Most relevant chunks, taken only from `path` when one is given."""
         if not self.collection or self.collection.count() == 0:
             return []
+        if path:
+            return self._query_file(question, n, path)
         results = self.collection.query(
             query_texts=[question], n_results=min(n, self.collection.count())
         )
+        return self._to_chunks(results["documents"], results["metadatas"])
+
+    def _query_file(self, question: str, n: int, path: str) -> List[dict]:
+        found = self.collection.get(where={"path": path})
+        chunks = self._to_chunks([found["documents"]], [found["metadatas"]])
+        chunks.sort(key=lambda c: c["start_line"])
+        if len(chunks) <= n:
+            return chunks
+        # Large file: its opening (imports, docs) plus the best matching parts
+        results = self.collection.query(
+            query_texts=[question], n_results=n, where={"path": path}
+        )
+        best = self._to_chunks(results["documents"], results["metadatas"])
+        opening = chunks[0]
+        rest = [c for c in best if c["start_line"] != opening["start_line"]]
+        return sorted([opening] + rest[: n - 1], key=lambda c: c["start_line"])
+
+    @staticmethod
+    def _to_chunks(documents, metadatas) -> List[dict]:
         out = []
-        if results["documents"]:
-            for doc, meta in zip(results["documents"][0], results["metadatas"][0]):
+        if documents:
+            for doc, meta in zip(documents[0], metadatas[0]):
                 out.append(
                     {
                         "text": doc,
